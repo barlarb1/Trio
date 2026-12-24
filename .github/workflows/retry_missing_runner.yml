@@ -1,0 +1,34 @@
+name: 5. Retry Build Trio (no Mac was free)
+run-name: Retry Build Trio run ${{ inputs.run_id }}
+on:
+  # Started by "4. Build Trio" when GitHub had no Mac free for one of its jobs.
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Number of the Build Trio run to try again"
+        required: true
+        type: string
+
+jobs:
+  retry:
+    name: Try the build again
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Wait for the run to finish, then re-run the jobs that never started
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ inputs.run_id }}
+        run: |
+          for i in $(seq 1 60); do
+            status=$(gh run view "$RUN_ID" --repo "$REPO" --json status --jq .status)
+            if [ "$status" = "completed" ]; then break; fi
+            sleep 10
+          done
+          if [ "$status" != "completed" ]; then
+            echo "::error::Run $RUN_ID did not finish, so it was not started again."
+            exit 1
+          fi
+          # Give GitHub a few minutes before asking for a Mac again.
+          sleep 240
+          gh run rerun "$RUN_ID" --repo "$REPO" --failed
