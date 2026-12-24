@@ -226,10 +226,52 @@ jobs:
           # "cancelled" rather than completing successfully first.
           sleep 300
 
+  # Personal build: build only the Live Activity widget with Xcode 26.5 (iOS 26 SDK).
+  # iOS 27 sizes the Dynamic Island wrongly for widgets built with the iOS 27 SDK when the
+  # island is narrow (iPhone Duo side island, landscape) - FB25301955.
+  # The main build swaps this .appex into the app before signing (fastlane/Fastfile).
+  build_live_activity_ios26:
+    name: Build Live Activity (iOS 26 SDK)
+    needs: [check_status]
+    runs-on: macos-26
+    if:
+      | # same conditions as the main build
+      inputs.run_type != 'weekly' ||
+        (vars.SCHEDULED_BUILD != 'false' && needs.check_status.outputs.IS_SECOND_IN_MONTH == 'true') ||
+        (vars.SCHEDULED_SYNC != 'false' && needs.check_status.outputs.NEW_COMMITS == 'true' )
+    steps:
+      - name: Select Xcode version
+        run: "sudo xcode-select --switch /Applications/Xcode_26.5.app/Contents/Developer"
+
+      - name: Checkout Repo for building
+        uses: actions/checkout@v5
+        with:
+          token: ${{ secrets.GH_PAT }}
+          submodules: recursive
+          ref: ${{ env.TARGET_BRANCH }}
+
+      - name: Build LiveActivityExtension (unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild -project Trio.xcodeproj -target LiveActivityExtension \
+            -configuration Release -sdk iphoneos \
+            SYMROOT="$PWD/la26" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tail -n 40
+          APPEX=$(find la26 -name "LiveActivityExtension.appex" -type d | head -1)
+          test -n "$APPEX"
+          ditto -c -k --keepParent "$APPEX" LiveActivityExtension-ios26.zip
+
+      - name: Upload Live Activity appex
+        uses: actions/upload-artifact@v6
+        with:
+          name: live-activity-ios26
+          path: LiveActivityExtension-ios26.zip
+          retention-days: 3
+
   # Builds Trio on one macOS runner. Certificates are only checked and renewed if the build fails on them.
   build:
     name: Build
-    needs: [check_status]
+    needs: [check_status, build_live_activity_ios26]
     runs-on: xcode-27
     permissions:
       contents: write
@@ -242,14 +284,18 @@ jobs:
       FASTLANE_ISSUER_ID: ${{ secrets.FASTLANE_ISSUER_ID }}
       FASTLANE_KEY: ${{ secrets.FASTLANE_KEY }}
       MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+      # Personal build: Live Activity built with the iOS 26 SDK; build_trio swaps it in when present
+      LA26_ZIP: ${{ github.workspace }}/la26/LiveActivityExtension-ios26.zip
     if:
-      | # weekly: only once a month or when new commits are found
+      | # weekly: only once a month or when new commits are found; still builds if the iOS 26 Live Activity job failed
+      !cancelled() && needs.check_status.result == 'success' && (
       inputs.run_type != 'weekly' ||
         (vars.SCHEDULED_BUILD != 'false' && needs.check_status.outputs.IS_SECOND_IN_MONTH == 'true') ||
-        (vars.SCHEDULED_SYNC != 'false' && needs.check_status.outputs.NEW_COMMITS == 'true' )
+        (vars.SCHEDULED_SYNC != 'false' && needs.check_status.outputs.NEW_COMMITS == 'true' ))
     steps:
+      # Personal build: Xcode 27.2 (iOS 27.1+ SDK) so the app fills the iPhone Duo's inner screen
       - name: Select Xcode version
-        run: "sudo xcode-select --switch /Applications/Xcode_27.0.app/Contents/Developer"
+        run: "sudo xcode-select --switch /Applications/Xcode_27.2.app/Contents/Developer"
       
       - name: Checkout Repo for building
         uses: actions/checkout@v5
@@ -316,6 +362,14 @@ jobs:
       # Install project dependencies
       - name: Install Project Dependencies
         run: bundle install
+
+      # Personal build: fetch the Live Activity built with the iOS 26 SDK (skipped if that job failed)
+      - name: Download Live Activity appex (iOS 26 SDK)
+        continue-on-error: true
+        uses: actions/download-artifact@v6
+        with:
+          name: live-activity-ios26
+          path: la26
 
       # Sync the GitHub runner clock with the Windows time server (workaround as suggested in https://github.com/actions/runner/issues/2996)
       - name: Sync clock
