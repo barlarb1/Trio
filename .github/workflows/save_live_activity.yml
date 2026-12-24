@@ -1,0 +1,33 @@
+name: 6. Save Live Activity (iOS 26 SDK)
+# Keeps the Live Activity built with the iOS 26 tools in this branch, so that builds made with
+# Xcode 27 alone (on a Mac or in Xcode Cloud) can use it. Runs when this file changes.
+on:
+  push:
+    branches: [xcode-cloud]
+    paths: [".github/workflows/save_live_activity.yml"]
+
+env:
+  SOURCE_RUN: "51615019764"
+
+jobs:
+  save:
+    name: Save the Live Activity
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v5
+      - name: Copy it from the build that made it
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p Prebuilt
+          gh run download "$SOURCE_RUN" --repo "$GITHUB_REPOSITORY" --name live-activity-ios26 --dir Prebuilt
+          ls -la Prebuilt
+          unzip -l Prebuilt/LiveActivityExtension-ios26.zip | tail -n 40
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Prebuilt
+          git diff --cached --quiet || git commit -m "Save the Live Activity built with the iOS 26 tools"
+          git push
