@@ -52,13 +52,8 @@ import Testing
         #expect(resolve(lastGlucoseDate: fresh) == .stats)
     }
 
-    @Test("Missing notifications outranks everything") func testNotificationsTop() {
-        #expect(resolve(
-            notificationsDisabled: true,
-            pumpTimeMismatch: true,
-            lastGlucoseDate: nil,
-            maxIOB: 0
-        ) == .notificationsDisabled)
+    @Test("Disabled notifications no longer hide the stats") func testNotificationsDoNotHideStats() {
+        #expect(resolve(notificationsDisabled: true, lastGlucoseDate: fresh) == .stats)
     }
 
     @Test("Pump time mismatch outranks CGM and MaxIOB") func testTimeMismatchSecond() {
@@ -86,11 +81,6 @@ import Testing
     }
 
     @Test("Every warning outranks release notes") func testWhatsNewYieldsToWarnings() {
-        #expect(resolve(
-            notificationsDisabled: true,
-            lastGlucoseDate: fresh,
-            hasUnacknowledgedReleaseNotes: true
-        ) == .notificationsDisabled)
         #expect(resolve(
             pumpTimeMismatch: true,
             lastGlucoseDate: fresh,
@@ -149,12 +139,12 @@ import Testing
         )
     }
 
-    @Test("Disabled notifications outrank a pending meal-time reminder") func testMealTimeReminderYieldsToNotificationsDisabled() {
+    @Test("Disabled notifications do not hide a pending meal-time reminder") func testMealTimeReminderWithNotificationsDisabled() {
         #expect(resolve(
             notificationsDisabled: true,
             lastGlucoseDate: fresh,
             pendingMealTimeReminder: mealTimeReminder
-        ) == .notificationsDisabled)
+        ) == .mealTimeReminderCountdown(mealTimeReminder))
     }
 
     @Test("Tidepool login sits between dosing warnings and release notes") func testTidepoolLoginRequired() {
