@@ -27,7 +27,8 @@ enum MultiUsePanelState: Equatable {
         now: Date
     ) -> MultiUsePanelState {
         // Without notifications the reminder itself may never arrive (pre-iOS 26 path), so this stays on top.
-        if notificationsDisabled { return .notificationsDisabled }
+        // Personal build (MDI): notifications are off on purpose, so don't let that hide Time in Range.
+        _ = notificationsDisabled
         // A pending meal-time reminder was just armed by the user and lasts at most an hour, and its banner
         // holds the only in-app stop button, so it outranks the standing warnings below; they return once it ends.
         if let pendingMealTimeReminder { return .mealTimeReminderCountdown(pendingMealTimeReminder) }
