@@ -287,8 +287,8 @@ jobs:
       # Personal build: Live Activity built with the iOS 26 SDK; build_trio swaps it in when present
       LA26_ZIP: ${{ github.workspace }}/la26/LiveActivityExtension-ios26.zip
     if:
-      | # weekly: only once a month or when new commits are found; still builds if the iOS 26 Live Activity job failed
-      !cancelled() && needs.check_status.result == 'success' && (
+      | # weekly: only once a month or when new commits are found; needs the iOS 26 Live Activity job, so the side island stays small
+      !cancelled() && needs.check_status.result == 'success' && needs.build_live_activity_ios26.result == 'success' && (
       inputs.run_type != 'weekly' ||
         (vars.SCHEDULED_BUILD != 'false' && needs.check_status.outputs.IS_SECOND_IN_MONTH == 'true') ||
         (vars.SCHEDULED_SYNC != 'false' && needs.check_status.outputs.NEW_COMMITS == 'true' ))
@@ -480,7 +480,7 @@ jobs:
 
   missing_runner:
     name: Explain a missing runner
-    needs: [build, validate]
+    needs: [build_live_activity_ios26, build, validate]
     if: always() && (contains(needs.*.result, 'abandoned') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'failure'))
     runs-on: ubuntu-26.04
     steps:
@@ -490,6 +490,16 @@ jobs:
           sparse-checkout: .github/actions
 
       - name: Explain a missing runner
+        id: explain
         uses: ./.github/actions/explain-missing-runner
         with:
           token: ${{ secrets.GH_PAT }}
+
+      # GitHub is often short of Macs. When a job never got one, try the same run again by itself.
+      - name: Try again automatically
+        if: failure() && steps.explain.outcome == 'failure' && github.run_attempt < 20
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          gh workflow run retry_missing_runner.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f run_id="$GITHUB_RUN_ID"
+          echo "This run will try again by itself in a few minutes (attempt $GITHUB_RUN_ATTEMPT of 20 so far)." >> "$GITHUB_STEP_SUMMARY"
