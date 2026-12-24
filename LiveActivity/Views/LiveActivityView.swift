@@ -58,98 +58,8 @@ struct LiveActivityView: View {
             .addLiveActivityModifiers(isWatchOS: true)
 
         } else if context.state.useDetailedViewIOS {
-            VStack {
-                LiveActivityChartView(context: context, additionalState: context.state.detailedViewState)
-                    .frame(maxWidth: UIScreen.main.bounds.width * 0.9)
-                    .frame(height: 80)
-                    .overlay(alignment: .topLeading) {
-                        HStack(spacing: 4) {
-                            if context.state.detailedViewState.isOverrideActive {
-                                Text(context.state.detailedViewState.overrideName)
-                                    .font(.footnote)
-                                    .fontWeight(.bold)
-                                    .foregroundStyle(.white)
-                                    .padding(6)
-                                    .background {
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .fill(Color.purple.opacity(colorScheme == .dark ? 0.6 : 0.8))
-                                    }
-                            }
-                            if context.state.detailedViewState.isTempTargetActive {
-                                Text(context.state.detailedViewState.tempTargetName)
-                                    .font(.footnote)
-                                    .fontWeight(.bold)
-                                    .foregroundStyle(.white)
-                                    .padding(6)
-                                    .background {
-                                        RoundedRectangle(cornerRadius: 10)
-                                            .fill(Color("LoopGreen").opacity(colorScheme == .dark ? 0.6 : 0.8))
-                                    }
-                            }
-                        }
-                    }
-
-                HStack {
-                    if context.state.detailedViewState.widgetItems.contains(where: { $0 != .empty }) {
-                        ForEach(
-                            Array(context.state.detailedViewState.widgetItems.enumerated()),
-                            id: \.element
-                        ) { index, widgetItem in
-                            switch widgetItem {
-                            case .currentGlucose:
-                                VStack {
-                                    LiveActivityBGLabelView(
-                                        context: context,
-                                        additionalState: context.state.detailedViewState
-                                    )
-
-                                    HStack {
-                                        LiveActivityGlucoseDeltaLabelView(
-                                            context: context,
-                                            glucoseColor: .primary
-                                        )
-                                        if !context.isStale, let direction = context.state.direction {
-                                            Text(direction).font(.headline)
-                                        }
-                                    }
-                                }
-                            case .currentGlucoseLarge:
-                                LiveActivityBGLabelLargeView(
-                                    context: context,
-                                    glucoseColor: glucoseColor
-                                )
-                            case .iob:
-                                LiveActivityIOBLabelView(context: context, additionalState: context.state.detailedViewState)
-                            case .cob:
-                                LiveActivityCOBLabelView(context: context, additionalState: context.state.detailedViewState)
-                            case .updatedLabel:
-                                LiveActivityUpdatedLabelView(context: context, isDetailedLayout: true)
-                            case .totalDailyDose:
-                                LiveActivityTotalDailyDoseView(
-                                    context: context,
-                                    additionalState: context.state.detailedViewState
-                                )
-                            case .empty:
-                                Text("").frame(width: 50, height: 50)
-                            }
-
-                            /// Check if the next item is also non-empty to determine if a divider should be shown
-                            if index < context.state.detailedViewState.widgetItems.count - 1 {
-                                let currentItem = context.state.detailedViewState.widgetItems[index]
-                                let nextItem = context.state.detailedViewState.widgetItems[index + 1]
-
-                                if currentItem != .empty, nextItem != .empty {
-                                    Divider()
-                                        .foregroundStyle(.primary)
-                                        .fontWeight(.bold)
-                                        .frame(width: 10)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            .addLiveActivityModifiers(isWatchOS: false)
+            // Personal build: compact one-line lock screen layout (option D).
+            LiveActivityCompactLockScreenView(context: context)
         } else {
             Group {
                 if context.state.isInitialState {
@@ -252,6 +162,204 @@ struct LiveActivityMinimalView: View {
             adjustedLabel.fontWidth(.compressed)
         } else {
             adjustedLabel.fontWidth(.compressed)
+        }
+    }
+}
+
+// MARK: - Personal build: compact lock screen Live Activity
+
+/// One line, about 40 pt tall: glucose and trend, change, carbs on board,
+/// last update, then a small chart with the prediction in orange.
+struct LiveActivityCompactLockScreenView: View {
+    var context: ActivityViewContext<LiveActivityAttributes>
+
+    private var updatedText: String {
+        guard let date = context.state.date else { return "--" }
+        let formatter = DateFormatter()
+        formatter.dateStyle = .none
+        formatter.timeStyle = .short
+        return formatter.string(from: date)
+    }
+
+    private var separator: some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.3))
+            .frame(width: 0.5, height: 16)
+    }
+
+    var body: some View {
+        let detailed = context.state.detailedViewState
+
+        HStack(spacing: 10) {
+            HStack(spacing: 4) {
+                Text(context.state.bg)
+                    .font(.system(size: 19, weight: .semibold))
+                    .strikethrough(context.isStale, pattern: .solid, color: .red.opacity(0.6))
+                if !context.isStale, let direction = context.state.direction {
+                    Text(direction)
+                        .font(.system(size: 17, weight: .semibold))
+                }
+            }
+            .foregroundStyle(context.isStale ? Color.white.opacity(0.6) : Color.white)
+
+            Text(context.state.change.isEmpty ? "--" : context.state.change)
+                .font(.system(size: 14))
+                .foregroundStyle(Color.white.opacity(0.85))
+
+            separator
+
+            Text("\(detailed.cob) g")
+                .font(.system(size: 14))
+                .foregroundStyle(Color.white.opacity(0.85))
+
+            separator
+
+            Text(updatedText)
+                .font(.system(size: 14))
+                .foregroundStyle(context.isStale ? Color.red.opacity(0.8) : Color.white.opacity(0.85))
+
+            LiveActivityCompactChartView(context: context, additionalState: detailed)
+                .frame(maxWidth: .infinity)
+                .frame(height: 22)
+        }
+        .monospacedDigit()
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .padding(.horizontal, 16)
+        .frame(height: 40)
+        .overlay(
+            ContainerRelativeShape()
+                .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.5)
+        )
+        .privacySensitive()
+        .activityBackgroundTint(Color.black.opacity(0.6))
+        .activitySystemActionForegroundColor(Color.white)
+    }
+}
+
+/// Small chart for the compact lock screen view: white glucose line, dashed
+/// white target range, and the prediction (cone or lines) in orange.
+struct LiveActivityCompactChartView: View {
+    var context: ActivityViewContext<LiveActivityAttributes>
+    var additionalState: LiveActivityAttributes.ContentAdditionalState
+
+    private let predictionColor = Color.orange
+
+    var body: some View {
+        let state = context.state
+        let isMgdL = state.unit == "mg/dL"
+        let maxThreshold: Decimal = 300
+
+        let chartMin = additionalState.chart.min(by: { $0.value < $1.value })?.value ?? 39
+        let chartMax = additionalState.chart.max(by: { $0.value < $1.value })?.value ?? maxThreshold
+        let forecastMin = additionalState.minForecast.min().map { Decimal($0) } ?? chartMin
+        let forecastMax = min(additionalState.maxForecast.max().map { Decimal($0) } ?? chartMax, maxThreshold)
+        let minValue = min(min(chartMin, forecastMin), 39)
+        let maxValue = max(max(chartMax, forecastMax), maxThreshold)
+
+        let low = isMgdL ? state.lowGlucose : state.lowGlucose.asMmolL
+        let high = isMgdL ? state.highGlucose : state.highGlucose.asMmolL
+
+        let hasForecast = !additionalState.minForecast.isEmpty || !additionalState.forecastLines.isEmpty
+        let now = Date()
+        let startDate = Calendar.current.date(byAdding: .hour, value: -6, to: now) ?? now
+        let endDate: Date = {
+            guard hasForecast, let anchorDate = state.date else { return now }
+            let forecastCount = max(
+                additionalState.minForecast.count,
+                additionalState.forecastLines.max(by: { $0.values.count < $1.values.count })?.values.count ?? 0
+            )
+            return max(now, anchorDate.addingTimeInterval(TimeInterval(forecastCount * 300)))
+        }()
+
+        Chart {
+            RuleMark(y: .value("High", high))
+                .foregroundStyle(Color.white.opacity(0.35))
+                .lineStyle(.init(lineWidth: 0.75, dash: [2, 3]))
+
+            RuleMark(y: .value("Low", low))
+                .foregroundStyle(Color.white.opacity(0.35))
+                .lineStyle(.init(lineWidth: 0.75, dash: [2, 3]))
+
+            if hasForecast, let anchorDate = state.date {
+                if additionalState.forecastDisplayType == "lines" {
+                    forecastLines(anchorDate: anchorDate, isMgdL: isMgdL)
+                } else {
+                    forecastCone(anchorDate: anchorDate, isMgdL: isMgdL, maxValue: maxValue)
+                }
+            }
+
+            ForEach(additionalState.chart, id: \.self) { item in
+                LineMark(
+                    x: .value("Time", item.date),
+                    y: .value("Value", isMgdL ? item.value : item.value.asMmolL),
+                    series: .value("Type", "glucose")
+                )
+                .foregroundStyle(Color.white)
+                .lineStyle(.init(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+                .interpolationMethod(.monotone)
+            }
+        }
+        .chartXAxis(.hidden)
+        .chartYAxis(.hidden)
+        .chartLegend(.hidden)
+        .chartYScale(domain: isMgdL ? minValue ... maxValue : minValue.asMmolL ... maxValue.asMmolL)
+        .chartXScale(domain: startDate ... endDate)
+    }
+
+    private func timeForIndex(_ index: Int, anchorDate: Date) -> Date {
+        anchorDate.addingTimeInterval(TimeInterval(index * 300))
+    }
+
+    private func forecastCone(anchorDate: Date, isMgdL: Bool, maxValue: Decimal) -> some ChartContent {
+        let minForecast = additionalState.minForecast
+        let maxForecast = additionalState.maxForecast
+        let cappedMax = isMgdL ? maxValue : maxValue.asMmolL
+        let count = min(minForecast.count, maxForecast.count)
+
+        let coneData: [(date: Date, yMin: Decimal, yMax: Decimal)] = (0 ..< count).map { index in
+            let xValue = timeForIndex(index, anchorDate: anchorDate)
+            let yMin: Decimal
+            let yMax: Decimal
+            if minForecast[index] == maxForecast[index] {
+                let base = isMgdL ? Decimal(minForecast[index]) : Decimal(minForecast[index]).asMmolL
+                yMin = base - 1
+                yMax = base + 1
+            } else {
+                yMin = isMgdL ? Decimal(minForecast[index]) : Decimal(minForecast[index]).asMmolL
+                yMax = isMgdL ? Decimal(maxForecast[index]) : Decimal(maxForecast[index]).asMmolL
+            }
+            return (date: xValue, yMin: min(yMin, cappedMax), yMax: min(yMax, cappedMax))
+        }
+
+        return ForEach(coneData.indices, id: \.self) { i in
+            AreaMark(
+                x: .value("Time", coneData[i].date),
+                yStart: .value("Min", coneData[i].yMin),
+                yEnd: .value("Max", coneData[i].yMax)
+            )
+            .foregroundStyle(predictionColor.opacity(0.6))
+            .interpolationMethod(.linear)
+        }
+    }
+
+    private func forecastLines(anchorDate: Date, isMgdL: Bool) -> some ChartContent {
+        let points: [(series: String, date: Date, value: Decimal)] = additionalState.forecastLines.flatMap { line in
+            line.values.enumerated().map { index, value in
+                let displayValue = isMgdL ? Decimal(value) : Decimal(value).asMmolL
+                return (series: line.type, date: timeForIndex(index, anchorDate: anchorDate), value: displayValue)
+            }
+        }
+
+        return ForEach(0 ..< points.count, id: \.self) { i in
+            LineMark(
+                x: .value("Time", points[i].date),
+                y: .value("Value", points[i].value),
+                series: .value("Type", points[i].series)
+            )
+            .foregroundStyle(predictionColor)
+            .lineStyle(.init(lineWidth: 1.25))
+            .interpolationMethod(.linear)
         }
     }
 }
