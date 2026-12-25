@@ -9,3 +9,9 @@ struct DeterminationData {
     let maxForecast: [Int]
     let forecastLines: [(type: String, values: [Int])]
 }
+
+/// Insulin on board at one loop cycle.
+struct IOBHistoryPoint {
+    let date: Date
+    let iob: Decimal
+}
