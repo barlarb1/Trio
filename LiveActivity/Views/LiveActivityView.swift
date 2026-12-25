@@ -54,7 +54,11 @@ struct LiveActivityView: View {
             // Personal build: one-line lock screen strip.
             LiveActivityReadingsView(state: context.state, isStale: context.isStale)
                 .privacySensitive()
-                .activityBackgroundTint(Color.black.opacity(0.74))
+                .frame(minHeight: 0, maxHeight: .infinity)
+                // A tint is drawn as solid black here. As in the original Trio, a clear tint
+                // with a dark layer behind the content keeps the wallpaper visible.
+                .background(Color.black.opacity(0.55))
+                .activityBackgroundTint(Color.clear)
                 .activitySystemActionForegroundColor(Color.white)
         } else {
             let simpleViewStyle = context.state.simpleViewStyle
@@ -209,6 +213,21 @@ struct LiveActivityReadingsView: View {
         return value.formatted(.number.precision(.fractionLength(1))) + " U"
     }
 
+    /// The middle of the forecast at the last orange bar, in the user's unit.
+    private var predictedText: String? {
+        guard !isStale, let last = LiveActivityForecastRange.ranges(for: state).last else { return nil }
+        let value = Decimal((last.low + last.high) / 2)
+        return state.unit == "mg/dL"
+            ? "\(rounded(value, scale: 0, roundingMode: .plain))"
+            : NSDecimalNumber(decimal: value.asMmolL).doubleValue.formatted(.number.precision(.fractionLength(1)))
+    }
+
+    /// How far ahead the last orange bar is.
+    private var predictedTime: String {
+        let minutes = LiveActivityForecastRange.ranges(for: state).count * 5
+        return minutes == 60 ? "in 1 h" : "in \(minutes) min"
+    }
+
     var body: some View {
         GeometryReader { proxy in
             // The outer display is about 350 pt wide, the inner one about 457 pt.
@@ -248,6 +267,17 @@ struct LiveActivityReadingsView: View {
                 LiveActivityReadingsChartView(state: state, isStale: isStale)
                     .frame(maxWidth: .infinity)
 
+                if let predictedText {
+                    labels(
+                        top: predictedText,
+                        bottom: predictedTime,
+                        alignment: .leading,
+                        isNarrow: isNarrow,
+                        topColor: .orange
+                    )
+                    .fixedSize()
+                }
+
                 labels(
                     top: iobText,
                     bottom: "\(state.detailedViewState.cob) g",
@@ -266,14 +296,43 @@ struct LiveActivityReadingsView: View {
         .frame(height: Self.height)
     }
 
-    private func labels(top: String, bottom: String, alignment: HorizontalAlignment, isNarrow: Bool) -> some View {
+    private func labels(
+        top: String,
+        bottom: String,
+        alignment: HorizontalAlignment,
+        isNarrow: Bool,
+        topColor: Color = .white
+    ) -> some View {
         VStack(alignment: alignment, spacing: 2) {
             Text(top)
                 .font(.system(size: isNarrow ? 13 : 15, weight: .medium))
-                .foregroundStyle(Color.white)
+                .foregroundStyle(topColor)
             Text(bottom)
                 .font(.system(size: isNarrow ? 12 : 13))
                 .foregroundStyle(Color.white.opacity(0.62))
+        }
+    }
+}
+
+/// Lowest and highest forecast in mg/dL at one 5 minute step.
+struct LiveActivityForecastRange {
+    let low: Double
+    let high: Double
+
+    /// The next hour, starting 5 minutes from now. The bars and the predicted number both use this.
+    static func ranges(for state: LiveActivityAttributes.ContentState) -> [LiveActivityForecastRange] {
+        let details = state.detailedViewState
+        let steps = 12
+        if details.forecastDisplayType == "lines" {
+            let count = min(details.forecastLines.map(\.values.count).max() ?? 0, steps + 1)
+            guard count > 1 else { return [] }
+            return (1 ..< count).map { index -> LiveActivityForecastRange in
+                let values = details.forecastLines.compactMap { $0.values.indices.contains(index) ? $0.values[index] : nil }
+                return LiveActivityForecastRange(low: Double(values.min() ?? 0), high: Double(values.max() ?? 0))
+            }
+        }
+        return zip(details.minForecast, details.maxForecast).dropFirst().prefix(steps).map {
+            LiveActivityForecastRange(low: Double($0.0), high: Double($0.1))
         }
     }
 }
@@ -291,25 +350,21 @@ struct LiveActivityReadingsChartView: View {
         let color: Color
     }
 
-    private struct ForecastRange {
-        let low: Double
-        let high: Double
-    }
-
     // Heights in points. Insulin hangs below, glucose stands above.
     private let chartHeight: Double = 46
     private let insulinTop: Double = 9.5
-    private let glucoseBottom: Double = 12
-    private let slotWidth: CGFloat = 4.2
-    private let barWidth: CGFloat = 2.4
 
     var body: some View {
         GeometryReader { proxy in
-            let slotCount = max(Int(proxy.size.width / slotWidth), 6)
-            let forecast: [ForecastRange] = isStale ? [] : Array(forecastRange.prefix(slotCount / 3))
-            let futureCount = isStale ? slotCount / 3 : forecast.count
+            // Finer bars when the phone is closed, to fit more of the past.
+            let isNarrow = proxy.size.width < 140
+            let slotWidth: CGFloat = isNarrow ? 3.3 : 4
+            let barWidth: CGFloat = isNarrow ? 1.9 : 2.3
+            let slotCount = max(Int(proxy.size.width / slotWidth), 20)
+            let forecast: [LiveActivityForecastRange] = isStale ? [] : LiveActivityForecastRange.ranges(for: state)
+            let futureCount = forecast.count
             let pastCount = slotCount - futureCount - 1
-            let bars = makeBars(pastCount: pastCount, forecast: forecast)
+            let bars = makeBars(pastCount: pastCount, forecast: forecast, barWidth: barWidth)
 
             Chart(bars) { bar in
                 BarMark(
@@ -332,20 +387,6 @@ struct LiveActivityReadingsChartView: View {
         }
     }
 
-    /// Lowest and highest forecast in mg/dL for every 5 minutes ahead, starting 5 minutes from now.
-    private var forecastRange: [ForecastRange] {
-        let details = state.detailedViewState
-        if details.forecastDisplayType == "lines" {
-            let count = details.forecastLines.map(\.values.count).max() ?? 0
-            guard count > 1 else { return [] }
-            return (1 ..< count).map { index -> ForecastRange in
-                let values = details.forecastLines.compactMap { $0.values.indices.contains(index) ? $0.values[index] : nil }
-                return ForecastRange(low: Double(values.min() ?? 0), high: Double(values.max() ?? 0))
-            }
-        }
-        return zip(details.minForecast, details.maxForecast).dropFirst().map { ForecastRange(low: Double($0.0), high: Double($0.1)) }
-    }
-
     private func color(for glucose: Double) -> Color {
         let isStatic = state.glucoseColorScheme == "staticColor"
         return Color.getDynamicGlucoseColor(
@@ -357,7 +398,7 @@ struct LiveActivityReadingsChartView: View {
         )
     }
 
-    private func makeBars(pastCount: Int, forecast: [ForecastRange]) -> [Bar] {
+    private func makeBars(pastCount: Int, forecast: [LiveActivityForecastRange], barWidth: CGFloat) -> [Bar] {
         let details = state.detailedViewState
         guard let latest = details.chart.map(\.date).max() else { return [] }
 
@@ -372,7 +413,13 @@ struct LiveActivityReadingsChartView: View {
         let everything = Array(readings.values) + forecast.map(\.low) + forecast.map(\.high)
         let bottomValue = min(56, (everything.min() ?? 56) - 9)
         let topValue = max(151, everything.max() ?? 151)
-        let usable = chartHeight - glucoseBottom - Double(barWidth)
+
+        // Without any insulin to show, the glucose bars take its room and sit in the middle.
+        let past = Array((details.iobHistory ?? []).prefix(pastCount + 1))
+        let ahead = isStale ? [] : Array((details.iobForecast ?? []).prefix(forecast.count))
+        let hasInsulin = (past + ahead).contains { $0 >= 5 }
+        let glucoseBottom: Double = hasInsulin ? 12 : 3
+        let usable = chartHeight - glucoseBottom - Double(barWidth) - (hasInsulin ? 0 : 3)
         func top(_ value: Double) -> Double {
             glucoseBottom + Double(barWidth) + max(0, (value - bottomValue) / (topValue - bottomValue)) * usable
         }
@@ -411,8 +458,6 @@ struct LiveActivityReadingsChartView: View {
         }
 
         // Insulin on board in hundredths of a unit: used so far (faint), still to act (bright).
-        let past = details.iobHistory ?? []
-        let ahead = isStale ? [] : (details.iobForecast ?? [])
         let insulinMax = Double(max(300, max(past.max() ?? 0, ahead.max() ?? 0)))
         func addInsulin(_ value: Int, slot: Int, color: Color) {
             guard value >= 5 else { return }
@@ -424,10 +469,10 @@ struct LiveActivityReadingsChartView: View {
                 color: color
             ))
         }
-        for (index, value) in past.prefix(pastCount + 1).enumerated() {
+        for (index, value) in past.enumerated() {
             addInsulin(value, slot: -index, color: .white.opacity(index == 0 && !isStale ? 0.85 : 0.34))
         }
-        for (index, value) in ahead.prefix(forecast.count).enumerated() {
+        for (index, value) in ahead.enumerated() {
             addInsulin(value, slot: index + 1, color: .white.opacity(0.85))
         }
 
