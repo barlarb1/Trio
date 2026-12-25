@@ -51,8 +51,11 @@ struct LiveActivityView: View {
             .addLiveActivityModifiers(isWatchOS: true)
 
         } else if context.state.useDetailedViewIOS {
-            // Personal build: compact one-line lock screen layout (option D).
-            LiveActivityCompactLockScreenView(context: context)
+            // Personal build: one-line lock screen strip.
+            LiveActivityReadingsView(state: context.state, isStale: context.isStale)
+                .privacySensitive()
+                .activityBackgroundTint(Color.black.opacity(0.74))
+                .activitySystemActionForegroundColor(Color.white)
         } else {
             let simpleViewStyle = context.state.simpleViewStyle
 
@@ -168,200 +171,266 @@ struct LiveActivityMinimalView: View {
     }
 }
 
-// MARK: - Personal build: compact lock screen Live Activity
+// MARK: - Personal build: lock screen strip ("Readings")
 
-/// One line, about 40 pt tall: glucose and trend, change, carbs on board,
-/// last update, then a small chart with the prediction in orange.
-struct LiveActivityCompactLockScreenView: View {
-    var context: ActivityViewContext<LiveActivityAttributes>
+/// One line on the lock screen: glucose, trend, change and time, then one bar for every 5 minute reading,
+/// the forecast in orange, and the insulin still acting hanging underneath in white.
+///
+/// iOS never draws a lock screen Live Activity shorter than 64 pt. Anything shorter is centred in an empty
+/// 64 pt panel, so the strip is laid out to fill exactly that height.
+struct LiveActivityReadingsView: View {
+    static let height: CGFloat = 64
 
-    private var updatedText: String {
-        guard let date = context.state.date else { return "--" }
-        let formatter = DateFormatter()
-        formatter.dateStyle = .none
-        formatter.timeStyle = .short
-        return formatter.string(from: date)
+    var state: LiveActivityAttributes.ContentState
+    var isStale: Bool
+
+    /// White while in range. Close to or past a limit, it takes the colour of the reading.
+    private var numberColor: Color {
+        if isStale { return .white.opacity(0.45) }
+        guard let glucose = state.glucose else { return .white }
+        let isNearLow = glucose < state.lowGlucose + 9
+        return isNearLow || glucose > state.highGlucose ? state.glucoseColor : .white
     }
 
-    private var separator: some View {
-        Rectangle()
-            .fill(Color.white.opacity(0.3))
-            .frame(width: 0.5, height: 16)
+    private var readingTime: String {
+        guard let date = state.detailedViewState.chart.map(\.date).max() ?? state.date else { return "--" }
+        return date.formatted(date: .omitted, time: .shortened)
+    }
+
+    /// Number of trend arrows to draw: two or three mean a fast rise or fall.
+    private var arrowCount: Int {
+        guard !isStale, let direction = state.direction else { return 0 }
+        let arrows = direction.unicodeScalars.filter { ["↑", "↗", "→", "↘", "↓"].contains($0) }
+        return min(arrows.count, 3)
+    }
+
+    private var iobText: String {
+        let value = NSDecimalNumber(decimal: state.detailedViewState.iob).doubleValue
+        return value.formatted(.number.precision(.fractionLength(1))) + " U"
     }
 
     var body: some View {
-        let detailed = context.state.detailedViewState
+        GeometryReader { proxy in
+            // The outer display is about 350 pt wide, the inner one about 457 pt.
+            let isNarrow = proxy.size.width < 400
 
-        HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                Text(context.state.bg)
-                    .font(.system(size: 19, weight: .semibold))
-                    .strikethrough(context.isStale, pattern: .solid, color: .red.opacity(0.6))
-                if !context.isStale, let direction = context.state.direction {
-                    Text(direction)
-                        .font(.system(size: 17, weight: .semibold))
+            HStack(spacing: isNarrow ? 8 : 12) {
+                HStack(spacing: isNarrow ? 5 : 7) {
+                    Text(state.bg)
+                        .font(.system(size: isNarrow ? 28 : 34, weight: .semibold))
+                        .tracking(-0.8)
+                        .foregroundStyle(numberColor)
+
+                    if arrowCount > 0 {
+                        HStack(spacing: -2) {
+                            ForEach(0 ..< arrowCount, id: \.self) { _ in
+                                Image(systemName: "arrow.right")
+                                    .font(.system(size: isNarrow ? 14 : 17, weight: .semibold))
+                                    .rotationEffect(.degrees(state.detailedViewState.rotationDegrees))
+                            }
+                        }
+                        .foregroundStyle(numberColor)
+                    }
+
+                    if isStale {
+                        labels(top: "Last", bottom: readingTime, alignment: .leading, isNarrow: isNarrow)
+                    } else {
+                        labels(
+                            top: state.change.isEmpty ? "--" : state.change,
+                            bottom: readingTime,
+                            alignment: .leading,
+                            isNarrow: isNarrow
+                        )
+                    }
                 }
+                .fixedSize()
+
+                LiveActivityReadingsChartView(state: state, isStale: isStale)
+                    .frame(maxWidth: .infinity)
+
+                labels(
+                    top: iobText,
+                    bottom: "\(state.detailedViewState.cob) g",
+                    alignment: .trailing,
+                    isNarrow: isNarrow
+                )
+                .fixedSize()
             }
-            .foregroundStyle(context.isStale ? Color.white.opacity(0.6) : Color.white)
-
-            Text(context.state.change.isEmpty ? "--" : context.state.change)
-                .font(.system(size: 14))
-                .foregroundStyle(Color.white.opacity(0.85))
-
-            separator
-
-            Text("\(detailed.cob) g")
-                .font(.system(size: 14))
-                .foregroundStyle(Color.white.opacity(0.85))
-
-            separator
-
-            Text(updatedText)
-                .font(.system(size: 14))
-                .foregroundStyle(context.isStale ? Color.red.opacity(0.8) : Color.white.opacity(0.85))
-
-            LiveActivityCompactChartView(context: context, additionalState: detailed)
-                .frame(maxWidth: .infinity)
-                .frame(height: 22)
+            .padding(.leading, isNarrow ? 16 : 20)
+            .padding(.trailing, isNarrow ? 16 : 20)
+            .frame(width: proxy.size.width, height: proxy.size.height)
         }
         .monospacedDigit()
         .lineLimit(1)
-        .minimumScaleFactor(0.8)
-        .padding(.horizontal, 16)
-        .frame(height: 40)
-        .overlay(
-            ContainerRelativeShape()
-                .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.5)
-        )
-        .privacySensitive()
-        .activityBackgroundTint(Color.black.opacity(0.6))
-        .activitySystemActionForegroundColor(Color.white)
+        .dynamicTypeSize(.large)
+        .frame(height: Self.height)
+    }
+
+    private func labels(top: String, bottom: String, alignment: HorizontalAlignment, isNarrow: Bool) -> some View {
+        VStack(alignment: alignment, spacing: 2) {
+            Text(top)
+                .font(.system(size: isNarrow ? 13 : 15, weight: .medium))
+                .foregroundStyle(Color.white)
+            Text(bottom)
+                .font(.system(size: isNarrow ? 12 : 13))
+                .foregroundStyle(Color.white.opacity(0.62))
+        }
     }
 }
 
-/// Small chart for the compact lock screen view: white glucose line, dashed
-/// white target range, and the prediction (cone or lines) in orange.
-struct LiveActivityCompactChartView: View {
-    var context: ActivityViewContext<LiveActivityAttributes>
-    var additionalState: LiveActivityAttributes.ContentAdditionalState
+/// The bars. Everything is placed on a grid of 5 minute slots, with the latest reading at slot 0.
+struct LiveActivityReadingsChartView: View {
+    var state: LiveActivityAttributes.ContentState
+    var isStale: Bool
 
-    private let predictionColor = Color.orange
+    private struct Bar: Identifiable {
+        let id: String
+        let slot: Int
+        let bottom: Double
+        let top: Double
+        let color: Color
+    }
+
+    private struct ForecastRange {
+        let low: Double
+        let high: Double
+    }
+
+    // Heights in points. Insulin hangs below, glucose stands above.
+    private let chartHeight: Double = 46
+    private let insulinTop: Double = 9.5
+    private let glucoseBottom: Double = 12
+    private let slotWidth: CGFloat = 4.2
+    private let barWidth: CGFloat = 2.4
 
     var body: some View {
-        let state = context.state
-        let isMgdL = state.unit == "mg/dL"
-        let maxThreshold: Decimal = 300
+        GeometryReader { proxy in
+            let slotCount = max(Int(proxy.size.width / slotWidth), 6)
+            let forecast: [ForecastRange] = isStale ? [] : Array(forecastRange.prefix(slotCount / 3))
+            let futureCount = isStale ? slotCount / 3 : forecast.count
+            let pastCount = slotCount - futureCount - 1
+            let bars = makeBars(pastCount: pastCount, forecast: forecast)
 
-        let chartMin = additionalState.chart.min(by: { $0.value < $1.value })?.value ?? 39
-        let chartMax = additionalState.chart.max(by: { $0.value < $1.value })?.value ?? maxThreshold
-        let forecastMin = additionalState.minForecast.min().map { Decimal($0) } ?? chartMin
-        let forecastMax = min(additionalState.maxForecast.max().map { Decimal($0) } ?? chartMax, maxThreshold)
-        let minValue = min(min(chartMin, forecastMin), 39)
-        let maxValue = max(max(chartMax, forecastMax), maxThreshold)
-
-        let low = isMgdL ? state.lowGlucose : state.lowGlucose.asMmolL
-        let high = isMgdL ? state.highGlucose : state.highGlucose.asMmolL
-
-        let hasForecast = !additionalState.minForecast.isEmpty || !additionalState.forecastLines.isEmpty
-        let now = Date()
-        let startDate = Calendar.current.date(byAdding: .hour, value: -6, to: now) ?? now
-        let endDate: Date = {
-            guard hasForecast, let anchorDate = state.date else { return now }
-            let forecastCount = max(
-                additionalState.minForecast.count,
-                additionalState.forecastLines.max(by: { $0.values.count < $1.values.count })?.values.count ?? 0
-            )
-            return max(now, anchorDate.addingTimeInterval(TimeInterval(forecastCount * 300)))
-        }()
-
-        Chart {
-            RuleMark(y: .value("High", high))
-                .foregroundStyle(Color.white.opacity(0.35))
-                .lineStyle(.init(lineWidth: 0.75, dash: [2, 3]))
-
-            RuleMark(y: .value("Low", low))
-                .foregroundStyle(Color.white.opacity(0.35))
-                .lineStyle(.init(lineWidth: 0.75, dash: [2, 3]))
-
-            if hasForecast, let anchorDate = state.date {
-                if additionalState.forecastDisplayType == "lines" {
-                    forecastLines(anchorDate: anchorDate, isMgdL: isMgdL)
-                } else {
-                    forecastCone(anchorDate: anchorDate, isMgdL: isMgdL, maxValue: maxValue)
-                }
-            }
-
-            ForEach(additionalState.chart, id: \.self) { item in
-                LineMark(
-                    x: .value("Time", item.date),
-                    y: .value("Value", isMgdL ? item.value : item.value.asMmolL),
-                    series: .value("Type", "glucose")
+            Chart(bars) { bar in
+                BarMark(
+                    x: .value("Time", Double(bar.slot)),
+                    yStart: .value("Bottom", bar.bottom),
+                    yEnd: .value("Top", bar.top),
+                    width: .fixed(barWidth)
                 )
-                .foregroundStyle(Color.white)
-                .lineStyle(.init(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                .interpolationMethod(.monotone)
+                .foregroundStyle(bar.color)
+                .cornerRadius(min(barWidth, CGFloat(bar.top - bar.bottom)) / 2)
             }
-        }
-        .chartXAxis(.hidden)
-        .chartYAxis(.hidden)
-        .chartLegend(.hidden)
-        .chartYScale(domain: isMgdL ? minValue ... maxValue : minValue.asMmolL ... maxValue.asMmolL)
-        .chartXScale(domain: startDate ... endDate)
-    }
-
-    private func timeForIndex(_ index: Int, anchorDate: Date) -> Date {
-        anchorDate.addingTimeInterval(TimeInterval(index * 300))
-    }
-
-    private func forecastCone(anchorDate: Date, isMgdL: Bool, maxValue: Decimal) -> some ChartContent {
-        let minForecast = additionalState.minForecast
-        let maxForecast = additionalState.maxForecast
-        let cappedMax = isMgdL ? maxValue : maxValue.asMmolL
-        let count = min(minForecast.count, maxForecast.count)
-
-        let coneData: [(date: Date, yMin: Decimal, yMax: Decimal)] = (0 ..< count).map { index in
-            let xValue = timeForIndex(index, anchorDate: anchorDate)
-            let yMin: Decimal
-            let yMax: Decimal
-            if minForecast[index] == maxForecast[index] {
-                let base = isMgdL ? Decimal(minForecast[index]) : Decimal(minForecast[index]).asMmolL
-                yMin = base - 1
-                yMax = base + 1
-            } else {
-                yMin = isMgdL ? Decimal(minForecast[index]) : Decimal(minForecast[index]).asMmolL
-                yMax = isMgdL ? Decimal(maxForecast[index]) : Decimal(maxForecast[index]).asMmolL
-            }
-            return (date: xValue, yMin: min(yMin, cappedMax), yMax: min(yMax, cappedMax))
-        }
-
-        return ForEach(coneData.indices, id: \.self) { i in
-            AreaMark(
-                x: .value("Time", coneData[i].date),
-                yStart: .value("Min", coneData[i].yMin),
-                yEnd: .value("Max", coneData[i].yMax)
-            )
-            .foregroundStyle(predictionColor.opacity(0.6))
-            .interpolationMethod(.linear)
+            .chartXAxis(.hidden)
+            .chartYAxis(.hidden)
+            .chartLegend(.hidden)
+            .chartXScale(domain: Double(-pastCount) - 0.5 ... Double(futureCount) + 0.5)
+            .chartYScale(domain: 0 ... chartHeight)
+            .opacity(isStale ? 0.38 : 1)
+            .frame(width: CGFloat(slotCount) * slotWidth, height: chartHeight)
+            .frame(width: proxy.size.width, height: proxy.size.height)
         }
     }
 
-    private func forecastLines(anchorDate: Date, isMgdL: Bool) -> some ChartContent {
-        let points: [(series: String, date: Date, value: Decimal)] = additionalState.forecastLines.flatMap { line in
-            line.values.enumerated().map { index, value in
-                let displayValue = isMgdL ? Decimal(value) : Decimal(value).asMmolL
-                return (series: line.type, date: timeForIndex(index, anchorDate: anchorDate), value: displayValue)
+    /// Lowest and highest forecast in mg/dL for every 5 minutes ahead, starting 5 minutes from now.
+    private var forecastRange: [ForecastRange] {
+        let details = state.detailedViewState
+        if details.forecastDisplayType == "lines" {
+            let count = details.forecastLines.map(\.values.count).max() ?? 0
+            guard count > 1 else { return [] }
+            return (1 ..< count).map { index -> ForecastRange in
+                let values = details.forecastLines.compactMap { $0.values.indices.contains(index) ? $0.values[index] : nil }
+                return ForecastRange(low: Double(values.min() ?? 0), high: Double(values.max() ?? 0))
             }
         }
+        return zip(details.minForecast, details.maxForecast).dropFirst().map { ForecastRange(low: Double($0.0), high: Double($0.1)) }
+    }
 
-        return ForEach(0 ..< points.count, id: \.self) { i in
-            LineMark(
-                x: .value("Time", points[i].date),
-                y: .value("Value", points[i].value),
-                series: .value("Type", points[i].series)
-            )
-            .foregroundStyle(predictionColor)
-            .lineStyle(.init(lineWidth: 1.25))
-            .interpolationMethod(.linear)
+    private func color(for glucose: Double) -> Color {
+        let isStatic = state.glucoseColorScheme == "staticColor"
+        return Color.getDynamicGlucoseColor(
+            glucoseValue: Decimal(glucose),
+            highGlucoseColorValue: isStatic ? state.highGlucose : 220,
+            lowGlucoseColorValue: isStatic ? state.lowGlucose : 55,
+            targetGlucose: state.target,
+            glucoseColorScheme: state.glucoseColorScheme
+        )
+    }
+
+    private func makeBars(pastCount: Int, forecast: [ForecastRange]) -> [Bar] {
+        let details = state.detailedViewState
+        guard let latest = details.chart.map(\.date).max() else { return [] }
+
+        // Readings, one per slot. A missed reading leaves a gap.
+        var readings: [Int: Double] = [:]
+        for item in details.chart {
+            let slot = Int((item.date.timeIntervalSince(latest) / 300).rounded())
+            guard slot >= -pastCount, slot <= 0, readings[slot] == nil || item.date == latest else { continue }
+            readings[slot] = NSDecimalNumber(decimal: item.value).doubleValue
         }
+
+        let everything = Array(readings.values) + forecast.map(\.low) + forecast.map(\.high)
+        let bottomValue = min(56, (everything.min() ?? 56) - 9)
+        let topValue = max(151, everything.max() ?? 151)
+        let usable = chartHeight - glucoseBottom - Double(barWidth)
+        func top(_ value: Double) -> Double {
+            glucoseBottom + Double(barWidth) + max(0, (value - bottomValue) / (topValue - bottomValue)) * usable
+        }
+
+        var bars: [Bar] = []
+
+        for (slot, value) in readings.sorted(by: { $0.key < $1.key }) {
+            bars.append(Bar(
+                id: "g\(slot)",
+                slot: slot,
+                bottom: glucoseBottom,
+                top: top(value),
+                color: slot == 0 ? .white : color(for: value)
+            ))
+        }
+
+        // The forecast fades with distance. The fainter tip is the spread between its lowest and highest line.
+        for (index, range) in forecast.enumerated() {
+            let fade = 1 - 0.5 * Double(index) / Double(max(forecast.count - 1, 1))
+            if range.high > range.low {
+                bars.append(Bar(
+                    id: "h\(index)",
+                    slot: index + 1,
+                    bottom: glucoseBottom,
+                    top: top(range.high),
+                    color: .orange.opacity(0.4 * fade)
+                ))
+            }
+            bars.append(Bar(
+                id: "f\(index)",
+                slot: index + 1,
+                bottom: glucoseBottom,
+                top: top(range.low),
+                color: .orange.opacity(fade)
+            ))
+        }
+
+        // Insulin on board in hundredths of a unit: used so far (faint), still to act (bright).
+        let past = details.iobHistory ?? []
+        let ahead = isStale ? [] : (details.iobForecast ?? [])
+        let insulinMax = Double(max(300, max(past.max() ?? 0, ahead.max() ?? 0)))
+        func addInsulin(_ value: Int, slot: Int, color: Color) {
+            guard value >= 5 else { return }
+            bars.append(Bar(
+                id: "i\(slot)",
+                slot: slot,
+                bottom: insulinTop - max(0.8, Double(value) / insulinMax * insulinTop),
+                top: insulinTop,
+                color: color
+            ))
+        }
+        for (index, value) in past.prefix(pastCount + 1).enumerated() {
+            addInsulin(value, slot: -index, color: .white.opacity(index == 0 && !isStale ? 0.85 : 0.34))
+        }
+        for (index, value) in ahead.prefix(forecast.count).enumerated() {
+            addInsulin(value, slot: index + 1, color: .white.opacity(0.85))
+        }
+
+        return bars
     }
 }
