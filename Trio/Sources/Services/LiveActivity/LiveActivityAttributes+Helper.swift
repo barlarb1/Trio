@@ -34,6 +34,25 @@ extension LiveActivityAttributes.ContentState {
         return (lastGlucose - secondLastGlucose).formattedDelta(for: units)
     }
 
+    static func hundredths(_ units: Decimal) -> Int {
+        max(0, Int((NSDecimalNumber(decimal: units).doubleValue * 100).rounded()))
+    }
+
+    /// Insulin on board every 5 minutes back from the latest reading (6 hours at most, latest first).
+    /// Uses the last loop cycle at or just after each time. Without one in the 15 minutes before, the value is 0.
+    static func iobSlots(endingAt latest: Date, history: [IOBHistoryPoint]) -> [Int] {
+        let newestFirst = history.sorted { $0.date > $1.date }
+        var slots = (0 ..< 72).map { index -> Int in
+            let slotDate = latest.addingTimeInterval(TimeInterval(-300 * index))
+            guard let point = newestFirst.first(where: { $0.date <= slotDate.addingTimeInterval(150) }),
+                  slotDate.timeIntervalSince(point.date) < 900
+            else { return 0 }
+            return hundredths(point.iob)
+        }
+        while slots.last == 0 { slots.removeLast() }
+        return slots
+    }
+
     init(
         new bg: GlucoseData,
         prev _: GlucoseData?,
@@ -44,6 +63,8 @@ extension LiveActivityAttributes.ContentState {
         iob: Decimal?,
         override: OverrideData?,
         tempTarget: TempTargetData?,
+        iobHistory: [IOBHistoryPoint],
+        iobProjection: [IOBEntry],
         widgetItems: [LiveActivityAttributes.LiveActivityItem]?
     ) {
         let glucose = bg.glucose
@@ -101,7 +122,9 @@ extension LiveActivityAttributes.ContentState {
                 ? (determination?.forecastLines ?? [])
                 .map { LiveActivityAttributes.ForecastLine(type: $0.type, values: $0.values) }
                 : [],
-            forecastDisplayType: settings.forecastDisplayType.rawValue
+            forecastDisplayType: settings.forecastDisplayType.rawValue,
+            iobHistory: Self.iobSlots(endingAt: bg.date, history: iobHistory),
+            iobForecast: iobProjection.dropFirst().prefix(24).map { Self.hundredths($0.iob) }
         )
 
         self.init(
