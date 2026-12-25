@@ -4,6 +4,7 @@ import CoreData
 import Foundation
 import Swinject
 import UIKit
+import WidgetKit
 
 @available(iOS 16.2, *) private struct ActiveActivity {
     let activity: Activity<LiveActivityAttributes>
@@ -73,6 +74,9 @@ final class LiveActivityData: ObservableObject {
     private var currentActivity: ActiveActivity?
 
     private var data = LiveActivityData()
+
+    /// The state the lock screen widgets were last refreshed with, and when.
+    private var lastWidgetRefresh: (state: LiveActivityAttributes.ContentState, date: Date)?
 
     /// A dispatch queue for handling Core Data change notifications.
     private let queue = DispatchQueue(label: "LiveActivityBridge.queue", qos: .userInitiated)
@@ -428,6 +432,45 @@ final class LiveActivityData: ObservableObject {
             widgetItems: data.widgetItems
         )
 
+        updateLockScreenWidgets(with: content)
         await pushUpdate(content)
+    }
+
+    /// Stores the state for the lock screen widgets and refreshes them when it is worth it.
+    ///
+    /// iOS allows a widget roughly 40 to 70 refreshes a day unless the app is open, and there are 288 readings.
+    /// So refresh every 20 minutes at most, or every 10 when a low is expected within the hour. Refresh straight
+    /// away when close to low, on a big change, on crossing a limit, or after new insulin or carbs.
+    @MainActor private func updateLockScreenWidgets(with state: LiveActivityAttributes.ContentState) {
+        guard LockScreenWidgetStore.save(state) else {
+            warning(.liveActivity, "Saving the state for the lock screen widgets failed")
+            return
+        }
+
+        if let last = lastWidgetRefresh {
+            let old = last.state
+            let isNewReading = old.detailedViewState.chart.first?.date != state.detailedViewState.chart.first?.date
+            let isNewInsulin = state.detailedViewState.iob - old.detailedViewState.iob >= 0.5
+            let isNewCarbs = old.detailedViewState.cob < state.detailedViewState.cob
+            guard isNewReading || isNewInsulin || isNewCarbs else { return }
+
+            if UIApplication.shared.applicationState != .active {
+                let now = state.glucose ?? 0
+                let before = old.glucose ?? 0
+                let nextHour = Array(state.detailedViewState.minForecast.prefix(13))
+                    + state.detailedViewState.forecastLines.flatMap { Array($0.values.prefix(13)) }
+                let isLow = now < state.lowGlucose + 9
+                let isLowExpected = nextHour.contains { Decimal($0) < state.lowGlucose }
+                let hasCrossedLimit = (now > state.highGlucose) != (before > state.highGlucose)
+                    || (now < state.lowGlucose + 9) != (before < state.lowGlucose + 9)
+                let isBigChange = abs(now - before) >= 27
+                guard Date().timeIntervalSince(last.date) >= (isLowExpected ? 10 : 20) * 60
+                    || isLow || hasCrossedLimit || isBigChange || isNewInsulin || isNewCarbs
+                else { return }
+            }
+        }
+
+        lastWidgetRefresh = (state, Date())
+        WidgetCenter.shared.reloadAllTimelines()
     }
 }
