@@ -279,6 +279,13 @@ platform :ios do
         archive_path: archive_path,
         skip_build_archive: true
       )
+
+      # The lock screen widgets read the app's keychain group; show that the permission survived signing
+      sh(<<~CHECK)
+        TMP=$(mktemp -d)
+        unzip -q "#{GITHUB_WORKSPACE}/Trio.ipa" -d "$TMP" || true
+        codesign -d --entitlements :- "$TMP"/Payload/*.app/PlugIns/LiveActivityExtension.appex 2>/dev/null | plutil -convert json -o - - | sed 's/^/Widget entitlements: /' || true
+      CHECK
     else
       gym(
         export_method: "app-store",
