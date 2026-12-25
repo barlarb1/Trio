@@ -106,6 +106,30 @@ extension LiveActivityManager {
         }
     }
 
+    func fetchAndMapIOBHistory() async throws -> [IOBHistoryPoint] {
+        let context = CoreDataStack.shared.newTaskContext()
+        context.name = "fetchAndMapIOBHistory"
+        let results = try await CoreDataStack.shared.fetchEntitiesAsync(
+            ofType: OrefDetermination.self,
+            onContext: context,
+            predicate: NSPredicate(format: "deliverAt >= %@", Date.sixHoursAgo as NSDate),
+            key: "deliverAt",
+            ascending: false,
+            propertiesToFetch: ["deliverAt", "iob"]
+        )
+
+        return try await context.perform {
+            guard let rows = results as? [[String: Any]] else {
+                throw CoreDataError.fetchError(function: #function, file: #file)
+            }
+
+            return rows.compactMap { row in
+                guard let date = row["deliverAt"] as? Date, let iob = row["iob"] as? NSDecimalNumber else { return nil }
+                return IOBHistoryPoint(date: date, iob: iob.decimalValue)
+            }
+        }
+    }
+
     func fetchAndMapTempTarget() async throws -> TempTargetData? {
         try await fetchAndMapLatest(
             ofType: TempTargetStored.self,
