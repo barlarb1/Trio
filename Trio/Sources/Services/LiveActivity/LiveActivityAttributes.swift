@@ -67,11 +67,54 @@ struct LiveActivityAttributes: ActivityAttributes {
         let maxForecast: [Int]
         let forecastLines: [ForecastLine]
         let forecastDisplayType: String
+        /// Insulin on board in hundredths of a unit, one value every 5 minutes, latest first.
+        var iobHistory: [Int]?
+        /// Projected insulin on board in hundredths of a unit, one value every 5 minutes, starting 5 minutes from now.
+        var iobForecast: [Int]?
     }
 
     struct ChartItem: Codable, Hashable {
         let value: Decimal
         let date: Date
+
+        init(value: Decimal, date: Date) {
+            self.value = value
+            // Whole seconds, so that a decoded item equals the original.
+            self.date = Date(timeIntervalSinceReferenceDate: date.timeIntervalSinceReferenceDate.rounded())
+        }
+
+        // A Live Activity may hold 4 KB in total, and six hours of readings take most of it.
+        // Short keys and whole numbers make room for the insulin values.
+        private enum CodingKeys: String, CodingKey {
+            case value = "v"
+            case date = "d"
+        }
+
+        /// Keys used up to build 11, so that an activity started before the update can still be read.
+        private enum LegacyCodingKeys: String, CodingKey {
+            case value
+            case date
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            if let value = try container.decodeIfPresent(Decimal.self, forKey: .value) {
+                let seconds = try container.decode(Int.self, forKey: .date)
+                self.init(value: value, date: Date(timeIntervalSinceReferenceDate: Double(seconds)))
+            } else {
+                let legacy = try decoder.container(keyedBy: LegacyCodingKeys.self)
+                self.init(
+                    value: try legacy.decode(Decimal.self, forKey: .value),
+                    date: try legacy.decode(Date.self, forKey: .date)
+                )
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(value, forKey: .value)
+            try container.encode(Int(date.timeIntervalSinceReferenceDate), forKey: .date)
+        }
     }
 
     struct ForecastLine: Codable, Hashable {
