@@ -32,6 +32,9 @@ final class LiveActivityData: ObservableObject {
     @Published var determination: DeterminationData?
     /// The most recent IoB data
     @Published var iob: Decimal?
+    /// Insulin on board at each loop cycle of the last six hours. Not published: the determination that
+    /// arrives with it already triggers the update.
+    var iobHistory: [IOBHistoryPoint] = []
     /// Array of glucose readings fetched from persistent storage.
     @Published var glucoseFromPersistence: [GlucoseData]?
     /// The current override data (if any).
@@ -163,6 +166,11 @@ final class LiveActivityData: ObservableObject {
 
     /// Fetches and maps new determination data and updates the live activity content state.
     private func loadDetermination() async {
+        do {
+            data.iobHistory = try await fetchAndMapIOBHistory()
+        } catch {
+            warning(.liveActivity, "Fetching insulin history for Live Activity failed", error: error)
+        }
         do {
             data.determination = try await fetchAndMapDetermination()
         } catch {
@@ -415,6 +423,8 @@ final class LiveActivityData: ObservableObject {
             iob: data.iob,
             override: data.override,
             tempTarget: data.tempTarget,
+            iobHistory: data.iobHistory,
+            iobProjection: iobService.iobProjection,
             widgetItems: data.widgetItems
         )
 
